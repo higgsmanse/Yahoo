@@ -12,9 +12,7 @@ FEEDS = [
     ("エンタメ", RSS_BASE + "entertainment.xml"),
     ("国際", RSS_BASE + "world.xml"),
 ]
-PER_CATEGORY = 1
-MIN_BODY_LENGTH = 200
-MAX_CANDIDATES_PER_CATEGORY = 8
+MIN_BODY_LENGTH = 500
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 NOISE_PREFIXES = (
@@ -30,6 +28,12 @@ NOISE_PREFIXES = (
     "【画像】",
 )
 CREDIT_SUFFIXES = ("新聞社", "通信社", "放送", "テレビ")
+SENTENCE_ENDINGS = ("。", "」", "』", "”", '"')
+
+def is_subhead_line(line: str) -> bool:
+    if len(line) <= 28 and not line.endswith(SENTENCE_ENDINGS):
+        return True
+    return False
 
 def is_noise_line(line: str) -> bool:
     if line.startswith(NOISE_PREFIXES):
@@ -37,6 +41,8 @@ def is_noise_line(line: str) -> bool:
     if "Copyright" in line or "無断転載" in line:
         return True
     if re.fullmatch(r"[^\s。、！？]{2,12}", line) and line.endswith(CREDIT_SUFFIXES):
+        return True
+    if is_subhead_line(line):
         return True
     return False
 
@@ -70,7 +76,8 @@ def fetch_yahoo_body(page, topic_url: str) -> str | None:
             if line.strip() and not is_noise_line(line.strip())
         ]
         body = "\n\n".join(lines).strip()
-        if len(body) >= MIN_BODY_LENGTH and not body.endswith(("…", "...")):
+        pure_len = len(body.replace("\n", ""))
+        if pure_len >= MIN_BODY_LENGTH and not body.endswith(("…", "...")):
             return body
     except Exception:
         pass
@@ -91,8 +98,6 @@ def main() -> None:
                 xml_data = resp.read()
 
             root = ET.fromstring(xml_data)
-            picked_count = 0
-            tried_count = 0
 
             for item in root.findall("./channel/item"):
                 title = (item.findtext("title") or "").strip()
@@ -100,23 +105,17 @@ def main() -> None:
                 if not title or not link or title in seen_titles or link in seen_links:
                     continue
 
-                tried_count += 1
                 body = fetch_yahoo_body(page, link)
                 if body:
                     seen_titles.add(title)
                     seen_links.add(link)
                     blocks.append(f"【{label}】{title}\n\n{body}")
-                    picked_count += 1
-                    if picked_count >= PER_CATEGORY:
-                        break
-
-                if tried_count >= MAX_CANDIDATES_PER_CATEGORY:
                     break
 
         browser.close()
 
     if not blocks:
-        raise RuntimeError("완결된 Yahoo! 뉴스 본문 기사를 가져오지 못했습니다.")
+        raise RuntimeError("500자 이상의 Yahoo! 뉴스 본문 기사를 가져오지 못했습니다.")
 
     Path("text.txt").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
 
