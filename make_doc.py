@@ -1,141 +1,62 @@
-from datetime import datetime
-import json
-import os
-from pathlib import Path
-import time
-from zoneinfo import ZoneInfo
-from docx import Document
-from docx.shared import Pt
-from google import genai
-from google.genai.errors import APIError
+name: Generate Japanese MP3 and Study Doc
 
-MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
-VOCAB_FONT_SIZE = Pt(8)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 23 * * *"
+  push:
+    paths:
+      - "text.txt"
+      - "fetch_news.py"
+      - "make_mp3.py"
+      - "make_doc.py"
 
-ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
+permissions:
+  contents: write
 
-출력 JSON 키:
-- "vocab": 아래 조건을 지키는 중·고급 어휘 20개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
-  - JLPT N3·N4·N5 수준의 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
-  - JLPT N1~N2 고급 한자어, 사자성어, 전문 용어, 관용구, 문어적 부사, 복합동사만 고릅니다.
-  - 동사·형용사는 사전형(기본형)으로 표기합니다.
-- "translation": 기사 제목과 본문 전체를 문단 구분(`\\n\\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
+jobs:
+  build-all:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-카테고리: {category}
-제목: {title}
-본문:
-{body}
-"""
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
+      - name: Install packages
+        run: |
+          pip install -U edge-tts google-genai python-docx playwright trafilatura
+          playwright install chromium
 
-def set_cell_text(cell, text: str, font_size: Pt) -> None:
-  cell.text = ""
-  paragraph = cell.paragraphs[0]
-  run = paragraph.add_run(text)
-  run.font.size = font_size
+      - name: Fetch Yahoo Japan news
+        run: python fetch_news.py
 
+      - name: Generate MP3 then study document
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python make_mp3.py
+          python make_doc.py
 
-def parse_json_response(raw: str) -> dict:
-  text = raw.strip()
-  if text.startswith("```"):
-    lines = text.splitlines()
-    if lines and lines[0].startswith("```"):
-      lines = lines[1:]
-    if lines and lines[-1].strip() == "```":
-      lines = lines[:-1]
-    text = "\n".join(lines).strip()
-  start = text.find("{")
-  end = text.rfind("}")
-  if start != -1 and end != -1:
-    text = text[start : end + 1]
-  return json.loads(text)
+      - name: Prepare KST date tag and rename files
+        id: date
+        run: |
+          tag="$(TZ=Asia/Seoul date +%Y-%m-%d)"
+          fname="$(TZ=Asia/Seoul date +%y년%m월%d일)(yahoo)"
+          mv news_ja.mp3 "${fname}.mp3"
+          mv study_note.docx "${fname}.docx"
+          mv study_note.md "${fname}.md"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "fname=${fname}" >> "$GITHUB_OUTPUT"
 
-
-def generate_article_data(client: genai.Client, article: dict[str, str]) -> dict:
-  prompt = ARTICLE_PROMPT.format(
-      category=article["category"],
-      title=article["title"],
-      body=article["body"],
-  )
-  last_error: Exception | None = None
-  for model_name in MODELS:
-    for attempt in range(3):
-      try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-        )
-        return parse_json_response(response.text or "")
-      except (APIError, json.JSONDecodeError) as err:
-        last_error = err
-        if isinstance(err, APIError) and err.code == 404:
-          break
-        time.sleep(3 * (attempt + 1))
-  raise RuntimeError(f"Gemini API 처리 실패: {last_error}")
-
-
-def main() -> None:
-  date_label = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%y년%m월%d일")
-  articles = json.loads(Path("articles.json").read_text(encoding="utf-8"))
-  mp3_meta = json.loads(Path("mp3_meta.json").read_text(encoding="utf-8"))
-  time_map = {m["category"]: m["start_time"] for m in mp3_meta}
-
-  client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-  doc = Document()
-  doc.add_paragraph(date_label)
-
-  md_parts: list[str] = [date_label]
-
-  for idx, art in enumerate(articles):
-    if idx > 0:
-      doc.add_page_break()
-      md_parts.append("\n---\n")
-
-    start_time = time_map.get(art["category"], "00:00")
-    header_line = f"{art['category']} {start_time} {art['title']}"
-    data = generate_article_data(client, art)
-    vocab_rows = data.get("vocab", [])
-    translation = str(data.get("translation", "")).strip()
-
-    doc.add_paragraph(header_line)
-    for para in art["body"].split("\n\n"):
-      if para.strip():
-        doc.add_paragraph(para.strip())
-
-    vocab_heading = doc.add_heading("주요 시사 어휘", level=3)
-    for run in vocab_heading.runs:
-      run.font.size = VOCAB_FONT_SIZE
-
-    table = doc.add_table(rows=1 + len(vocab_rows), cols=3)
-    table.style = "Table Grid"
-    headers = ("일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임")
-    for c_idx, h in enumerate(headers):
-      set_cell_text(table.cell(0, c_idx), h, VOCAB_FONT_SIZE)
-    for r_idx, row in enumerate(vocab_rows, start=1):
-      for c_idx in range(3):
-        cell_val = str(row[c_idx]).strip() if c_idx < len(row) else ""
-        set_cell_text(table.cell(r_idx, c_idx), cell_val, VOCAB_FONT_SIZE)
-
-    doc.add_page_break()
-    for t_para in translation.split("\n\n"):
-      if t_para.strip():
-        doc.add_paragraph(t_para.strip())
-
-    md_parts.append(f"{header_line}\n\n{art['body']}")
-    md_table = [
-        "### 주요 시사 어휘",
-        "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
-        "---|---|---",
-    ]
-    for row in vocab_rows:
-      cols = [str(row[c]).strip() if c < len(row) else "" for c in range(3)]
-      md_table.append(" | ".join(cols))
-    md_parts.append("\n".join(md_table))
-    md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
-
-  Path("study_note.md").write_text("\n\n".join(md_parts) + "\n", encoding="utf-8")
-  doc.save(Path("study_note.docx"))
-
-
-if __name__ == "__main__":
-  main()
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.date.outputs.tag }}
+          name: Yahoo News ${{ steps.date.outputs.tag }}
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.date.outputs.fname }}.mp3
+            ${{ steps.date.outputs.fname }}.docx
+            ${{ steps.date.outputs.fname }}.md
