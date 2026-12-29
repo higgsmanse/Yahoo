@@ -6,7 +6,6 @@ from google import genai
 from google.genai.errors import APIError
 
 CATEGORIES = ("【国内】", "【エンタメ】", "【国際】")
-
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
 PROMPT_TEMPLATE = """다음 일본어 원문을 아래 형식 그대로 마크다운 문서로 정리해 주세요.
@@ -16,9 +15,10 @@ PROMPT_TEMPLATE = """다음 일본어 원문을 아래 형식 그대로 마크�
 1. 제목은 `### 문단별 원문 및 번역`으로 시작합니다.
 2. 빈 줄로 구분된 원문 문단마다 원문을 그대로 적고, 한 줄 띄운 뒤 자연스러운 한국어 번역을 적습니다.
 3. 가로 구분선(`---`)은 넣지 마세요.
-4. 맨 아래에 `### 주요 시사 어휘` 제목을 달고, `일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임` 3열 마크다운 표로 10~15개를 정리합니다.
-   - 大統領, 攻撃, 発表, 記者会見처럼 JLPT N3 이하의 기초·일상 한자어는 제외합니다.
-   - JLPT N1~N2 수준의 고급 한자어, 군사·외교·법률 전문 용어(예: 作戦遂行, 航行不能, 国連憲章), 관용구(예: 非のうちどころがない)와 부사(예: ひそかに, いずれ)를 우선 뽑습니다.
+4. 문서 맨 마지막에 `### 주요 시사 어휘` 제목을 달고, 바로 아래에 `#### 【国内】`, `#### 【エンタメ】`, `#### 【国際】` 순서로 카테고리별 소제목을 나눈 뒤, 각 카테고리마다 해당 기사에서 뽑은 어휘 **정확히 20개씩(총 60개)**을 `일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임` 3열 마크다운 표로 정리합니다.
+   - 大統領, 攻撃, 発表, 記者会見처럼 JLPT N3 이하의 기초·일상 한자어는 가급적 제외합니다.
+   - JLPT N1~N2 수준의 고급 한자어, 분야별 전문 용어(예: 作戦遂行, 航行不能, 国連憲章), 관용구(예: 非のうちどころがない)와 부사(예: ひそかに, いずれ)를 우선 뽑습니다.
+   - 한 기사 안에서 고급 어휘만으로 20개가 모자라면, 해당 기사에 실제로 쓰인 시사 표현·복합동사·관용 표현을 보충해 반드시 카테고리당 20개를 채웁니다.
    - 동사·형용사는 원문에 쓰인 활용형 대신 사전형(기본형)으로 표기합니다.
 
 일본어 원문:
@@ -35,6 +35,7 @@ def save_docx(markdown_text: str, output_path: Path) -> None:
     doc = Document()
     table_rows: list[list[str]] = []
     current_category: str | None = None
+    in_vocab_section = False
 
     def flush_table() -> None:
         if not table_rows:
@@ -61,13 +62,21 @@ def save_docx(markdown_text: str, output_path: Path) -> None:
         if not line or line == "---":
             continue
 
-        matched = detect_category(line)
-        if matched is not None:
-            if current_category is not None and matched != current_category:
-                doc.add_paragraph("────────────────────────")
-            current_category = matched
+        if line.startswith("### 주요 시사 어휘"):
+            in_vocab_section = True
+            doc.add_heading(line[4:].strip(), level=2)
+            continue
 
-        if line.startswith("### "):
+        if not in_vocab_section:
+            matched = detect_category(line)
+            if matched is not None:
+                if current_category is not None and matched != current_category:
+                    doc.add_paragraph("────────────────────────")
+                current_category = matched
+
+        if line.startswith("#### "):
+            doc.add_heading(line[5:].strip(), level=3)
+        elif line.startswith("### "):
             doc.add_heading(line[4:].strip(), level=2)
         else:
             doc.add_paragraph(line)
