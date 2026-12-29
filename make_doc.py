@@ -5,7 +5,8 @@ from docx import Document
 from google import genai
 from google.genai.errors import APIError
 
-CATEGORIES = ("【社会】", "【文化・エンタメ】", "【国際】")
+CATEGORIES = ("【国内】", "【エンタメ】", "【国際】")
+
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
 PROMPT_TEMPLATE = """다음 일본어 원문을 아래 형식 그대로 마크다운 문서로 정리해 주세요.
