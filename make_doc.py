@@ -5,10 +5,12 @@ from pathlib import Path
 import time
 from zoneinfo import ZoneInfo
 from docx import Document
+from docx.shared import Pt
 from google import genai
 from google.genai.errors import APIError
 
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+VOCAB_FONT_SIZE = Pt(8)
 
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
@@ -24,6 +26,13 @@ ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응�
 본문:
 {body}
 """
+
+
+def set_cell_text(cell, text: str, font_size: Pt) -> None:
+  cell.text = ""
+  paragraph = cell.paragraphs[0]
+  run = paragraph.add_run(text)
+  run.font.size = font_size
 
 
 def parse_json_response(raw: str) -> dict:
@@ -93,17 +102,19 @@ def main() -> None:
       if para.strip():
         doc.add_paragraph(para.strip())
 
-    doc.add_heading("주요 시사 어휘", level=3)
+    vocab_heading = doc.add_heading("주요 시사 어휘", level=3)
+    for run in vocab_heading.runs:
+      run.font.size = VOCAB_FONT_SIZE
+
     table = doc.add_table(rows=1 + len(vocab_rows), cols=3)
     table.style = "Table Grid"
     headers = ("일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임")
     for c_idx, h in enumerate(headers):
-      table.cell(0, c_idx).text = h
+      set_cell_text(table.cell(0, c_idx), h, VOCAB_FONT_SIZE)
     for r_idx, row in enumerate(vocab_rows, start=1):
       for c_idx in range(3):
-        table.cell(r_idx, c_idx).text = (
-            str(row[c_idx]).strip() if c_idx < len(row) else ""
-        )
+        cell_val = str(row[c_idx]).strip() if c_idx < len(row) else ""
+        set_cell_text(table.cell(r_idx, c_idx), cell_val, VOCAB_FONT_SIZE)
 
     doc.add_page_break()
     for t_para in translation.split("\n\n"):
