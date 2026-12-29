@@ -1,117 +1,133 @@
+from datetime import datetime
+import json
 import os
-import time
 from pathlib import Path
+import time
+from zoneinfo import ZoneInfo
 from docx import Document
 from google import genai
 from google.genai.errors import APIError
 
-CATEGORIES = ("【国内】", "【エンタメ】", "【国際】")
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
-PROMPT_TEMPLATE = """다음 일본어 원문을 아래 형식 그대로 마크다운 문서로 정리해 주세요.
-다른 인사말이나 설명 문장은 넣지 마세요.
+ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
-규칙:
-1. 제목은 `### 문단별 원문 및 번역`으로 시작합니다.
-2. 빈 줄로 구분된 원문 문단마다 원문을 그대로 적고, 한 줄 띄운 뒤 자연스러운 한국어 번역을 적습니다.
-3. 가로 구분선(`---`)은 넣지 마세요.
-4. 문서 맨 마지막에 `### 주요 시사 어휘` 제목을 달고, 바로 아래에 `#### 【国内】`, `#### 【エンタメ】`, `#### 【国際】` 순서로 카테고리별 소제목을 나눈 뒤, 각 카테고리마다 해당 기사에서 뽑은 중·고급 어휘 **20개씩(총 60개)**을 `일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임` 3열 마크다운 표로 정리합니다.
-   - JLPT N3·N4·N5 수준의 기초·일상 어휘(예: 大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意)는 20개를 채우기 위한 용도로도 절대 넣지 마세요.
-   - 반드시 JLPT N1~N2 수준의 고급 한자어, 사자성어, 분야별 전문 용어(예: 作戦遂行, 航行不能, 国連憲章, 懐柔, 強弁), 관용구(예: 非のうちどころがない, 歯に衣着せぬ), 문어적 부사·접속 표현(예: ひそかに, いずれ, さながら, すべからく), 복합동사(예: 踏み切る, 見合わせる, 引き下げる, 打ち切る)만 뽑습니다.
-   - 동사·형용사는 원문에 쓰인 활용형 대신 사전형(기본형)으로 표기합니다.
+출력 JSON 키:
+- "vocab": 아래 조건을 지키는 중·고급 어휘 20개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
+  - JLPT N3·N4·N5 수준의 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
+  - JLPT N1~N2 고급 한자어, 사자성어, 전문 용어, 관용구, 문어적 부사, 복합동사만 고릅니다.
+  - 동사·형용사는 사전형(기본형)으로 표기합니다.
+- "translation": 기사 제목과 본문 전체를 문단 구분(`\\n\\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
 
-
-일본어 원문:
-{source_text}
+카테고리: {category}
+제목: {title}
+본문:
+{body}
 """
 
-def detect_category(line: str) -> str | None:
-    for cat in CATEGORIES:
-        if line.startswith(cat):
-            return cat
-    return None
 
-def save_docx(markdown_text: str, output_path: Path) -> None:
-    doc = Document()
-    table_rows: list[list[str]] = []
-    current_category: str | None = None
-    in_vocab_section = False
+def parse_json_response(raw: str) -> dict:
+  text = raw.strip()
+  if text.startswith("```"):
+    lines = text.splitlines()
+    if lines and lines[0].startswith("```"):
+      lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+      lines = lines[:-1]
+    text = "\n".join(lines).strip()
+  start = text.find("{")
+  end = text.rfind("}")
+  if start != -1 and end != -1:
+    text = text[start : end + 1]
+  return json.loads(text)
 
-    def flush_table() -> None:
-        if not table_rows:
-            return
-        cols = max(len(r) for r in table_rows)
-        table = doc.add_table(rows=len(table_rows), cols=cols)
-        table.style = "Table Grid"
-        for r_idx, row in enumerate(table_rows):
-            for c_idx in range(cols):
-                cell_text = row[c_idx] if c_idx < len(row) else ""
-                table.cell(r_idx, c_idx).text = cell_text
-        table_rows.clear()
 
-    for raw_line in markdown_text.splitlines():
-        line = raw_line.strip()
-        if line.startswith("|") and line.endswith("|"):
-            cells = [c.strip() for c in line.strip("|").split("|")]
-            if all(set(c) <= {"-", ":"} for c in cells if c):
-                continue
-            table_rows.append(cells)
-            continue
+def generate_article_data(client: genai.Client, article: dict[str, str]) -> dict:
+  prompt = ARTICLE_PROMPT.format(
+      category=article["category"],
+      title=article["title"],
+      body=article["body"],
+  )
+  last_error: Exception | None = None
+  for model_name in MODELS:
+    for attempt in range(3):
+      try:
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+        )
+        return parse_json_response(response.text or "")
+      except (APIError, json.JSONDecodeError) as err:
+        last_error = err
+        if isinstance(err, APIError) and err.code == 404:
+          break
+        time.sleep(3 * (attempt + 1))
+  raise RuntimeError(f"Gemini API 처리 실패: {last_error}")
 
-        flush_table()
-        if not line or line == "---":
-            continue
-
-        if line.startswith("### 주요 시사 어휘"):
-            in_vocab_section = True
-            doc.add_heading(line[4:].strip(), level=2)
-            continue
-
-        if not in_vocab_section:
-            matched = detect_category(line)
-            if matched is not None:
-                if current_category is not None and matched != current_category:
-                    doc.add_paragraph("────────────────────────")
-                current_category = matched
-
-        if line.startswith("#### "):
-            doc.add_heading(line[5:].strip(), level=3)
-        elif line.startswith("### "):
-            doc.add_heading(line[4:].strip(), level=2)
-        else:
-            doc.add_paragraph(line)
-
-    flush_table()
-    doc.save(output_path)
-
-def generate_with_retry(client: genai.Client, prompt: str) -> str:
-    last_error: Exception | None = None
-    for model_name in MODELS:
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                return (response.text or "").strip()
-            except APIError as err:
-                last_error = err
-                if err.code in (429, 500, 502, 503, 504):
-                    time.sleep(3 * (attempt + 1))
-                    continue
-                if err.code == 404:
-                    break
-                raise
-    raise RuntimeError(f"Gemini API 호출 실패: {last_error}")
 
 def main() -> None:
-    source_text = Path("text.txt").read_text(encoding="utf-8").strip()
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    prompt = PROMPT_TEMPLATE.format(source_text=source_text)
-    result = generate_with_retry(client, prompt)
+  date_label = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%y년%m월%d일")
+  articles = json.loads(Path("articles.json").read_text(encoding="utf-8"))
+  mp3_meta = json.loads(Path("mp3_meta.json").read_text(encoding="utf-8"))
+  time_map = {m["category"]: m["start_time"] for m in mp3_meta}
 
-    Path("study_note.md").write_text(result + "\n", encoding="utf-8")
-    save_docx(result, Path("study_note.docx"))
+  client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+  doc = Document()
+  doc.add_paragraph(date_label)
+
+  md_parts: list[str] = [date_label]
+
+  for idx, art in enumerate(articles):
+    if idx > 0:
+      doc.add_page_break()
+      md_parts.append("\n---\n")
+
+    start_time = time_map.get(art["category"], "00:00")
+    data = generate_article_data(client, art)
+    vocab_rows = data.get("vocab", [])
+    translation = str(data.get("translation", "")).strip()
+
+    doc.add_paragraph(start_time)
+    doc.add_paragraph(f"{art['category']}{art['title']}")
+    for para in art["body"].split("\n\n"):
+      if para.strip():
+        doc.add_paragraph(para.strip())
+
+    doc.add_heading("주요 시사 어휘", level=3)
+    table = doc.add_table(rows=1 + len(vocab_rows), cols=3)
+    table.style = "Table Grid"
+    headers = ("일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임")
+    for c_idx, h in enumerate(headers):
+      table.cell(0, c_idx).text = h
+    for r_idx, row in enumerate(vocab_rows, start=1):
+      for c_idx in range(3):
+        table.cell(r_idx, c_idx).text = (
+            str(row[c_idx]).strip() if c_idx < len(row) else ""
+        )
+
+    doc.add_page_break()
+    for t_para in translation.split("\n\n"):
+      if t_para.strip():
+        doc.add_paragraph(t_para.strip())
+
+    md_parts.append(start_time)
+    md_parts.append(f"{art['category']}{art['title']}\n\n{art['body']}")
+    md_table = [
+        "### 주요 시사 어휘",
+        "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
+        "---|---|---",
+    ]
+    for row in vocab_rows:
+      cols = [
+          str(row[c]).strip() if c < len(row) else "" for c in range(3)
+      ]
+      md_table.append(" | ".join(cols))
+    md_parts.append("\n".join(md_table))
+    md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
+
+  Path("study_note.md").write_text("\n\n".join(md_parts) + "\n", encoding="utf-8")
+  doc.save(Path("study_note.docx"))
+
 
 if __name__ == "__main__":
-    main()
+  main()
