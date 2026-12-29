@@ -1,6 +1,7 @@
 from pathlib import Path
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
+import re
 import xml.etree.ElementTree as ET
 from playwright.sync_api import sync_playwright
 import trafilatura
@@ -11,10 +12,33 @@ FEEDS = [
     ("エンタメ", RSS_BASE + "entertainment.xml"),
     ("国際", RSS_BASE + "world.xml"),
 ]
-PER_CATEGORY = 2
+PER_CATEGORY = 1
 MIN_BODY_LENGTH = 200
 MAX_CANDIDATES_PER_CATEGORY = 8
 HEADERS = {"User-Agent": "Mozilla/5.0"}
+
+NOISE_PREFIXES = (
+    "【動画】",
+    "【写真】",
+    "【図】",
+    "【図解】",
+    "【イラスト】",
+    "【ひと目でわかる】",
+    "【グラフ】",
+    "【表】",
+    "【マップ】",
+    "【画像】",
+)
+CREDIT_SUFFIXES = ("新聞社", "通信社", "放送", "テレビ")
+
+def is_noise_line(line: str) -> bool:
+    if line.startswith(NOISE_PREFIXES):
+        return True
+    if "Copyright" in line or "無断転載" in line:
+        return True
+    if re.fullmatch(r"[^\s。、！？]{2,12}", line) and line.endswith(CREDIT_SUFFIXES):
+        return True
+    return False
 
 def fetch_yahoo_body(page, topic_url: str) -> str | None:
     try:
@@ -43,7 +67,7 @@ def fetch_yahoo_body(page, topic_url: str) -> str | None:
         lines = [
             line.strip()
             for line in extracted.splitlines()
-            if line.strip() and "Copyright" not in line and "無断転載" not in line
+            if line.strip() and not is_noise_line(line.strip())
         ]
         body = "\n\n".join(lines).strip()
         if len(body) >= MIN_BODY_LENGTH and not body.endswith(("…", "...")):
