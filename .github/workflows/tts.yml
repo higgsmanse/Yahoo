@@ -32,16 +32,13 @@ jobs:
       - name: Fetch Yahoo Japan news
         run: python fetch_news.py
 
-      - name: Generate MP3 and study document in parallel
+            - name: Generate MP3 then study document
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          python make_mp3.py &
-          pid_mp3=$!
-          python make_doc.py &
-          pid_doc=$!
-          wait "$pid_mp3"
-          wait "$pid_doc"
+          python make_mp3.py
+          python make_doc.py
+
 
       - name: Prepare KST date tag and rename files
         id: date
