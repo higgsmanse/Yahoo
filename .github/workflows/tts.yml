@@ -47,7 +47,7 @@ jobs:
         id: date
         run: |
           tag="$(TZ=Asia/Seoul date +%Y-%m-%d)"
-          fname="$(TZ=Asia/Seoul date +%y년%m월%d일)"
+          fname="$(TZ=Asia/Seoul date +%y년%m월%d일)(yahoo)"
           mv news_ja.mp3 "${fname}.mp3"
           mv study_note.docx "${fname}.docx"
           mv study_note.md "${fname}.md"
