@@ -2,8 +2,8 @@ name: Generate Japanese MP3 and Study Doc
 
 on:
   workflow_dispatch:
-     schedule:
-     - cron: "15 23 * * *"
+  schedule:
+    - cron: "15 23 * * *"
   push:
     paths:
       - "text.txt"
@@ -29,8 +29,7 @@ jobs:
           pip install -U edge-tts google-genai python-docx playwright trafilatura
           playwright install chromium
 
-          name: Yahoo News ${{ steps.date.outputs.tag }}
-          
+      - name: Fetch Yahoo Japan news
         run: python fetch_news.py
 
       - name: Generate MP3 and study document in parallel
@@ -59,7 +58,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.date.outputs.tag }}
-          name: NHK News ${{ steps.date.outputs.tag }}
+          name: Yahoo News ${{ steps.date.outputs.tag }}
           fail_on_unmatched_files: true
           files: |
             ${{ steps.date.outputs.fname }}.mp3
