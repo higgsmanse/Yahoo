@@ -2,8 +2,8 @@ name: Generate Japanese MP3 and Study Doc
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 23 * * *" # 매일 한국·일본 시간 오전 8:00 (UTC 전날 23:00)
+     schedule:
+     - cron: "15 23 * * *"
   push:
     paths:
       - "text.txt"
@@ -29,7 +29,8 @@ jobs:
           pip install -U edge-tts google-genai python-docx playwright trafilatura
           playwright install chromium
 
-      - name: Fetch NHK top news (3 articles)
+          name: Yahoo News ${{ steps.date.outputs.tag }}
+          
         run: python fetch_news.py
 
       - name: Generate MP3 and study document in parallel
