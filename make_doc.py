@@ -83,12 +83,12 @@ def main() -> None:
       md_parts.append("\n---\n")
 
     start_time = time_map.get(art["category"], "00:00")
+    header_line = f"{art['category']} {start_time} {art['title']}"
     data = generate_article_data(client, art)
     vocab_rows = data.get("vocab", [])
     translation = str(data.get("translation", "")).strip()
 
-    doc.add_paragraph(start_time)
-    doc.add_paragraph(f"{art['category']}{art['title']}")
+    doc.add_paragraph(header_line)
     for para in art["body"].split("\n\n"):
       if para.strip():
         doc.add_paragraph(para.strip())
@@ -110,17 +110,14 @@ def main() -> None:
       if t_para.strip():
         doc.add_paragraph(t_para.strip())
 
-    md_parts.append(start_time)
-    md_parts.append(f"{art['category']}{art['title']}\n\n{art['body']}")
+    md_parts.append(f"{header_line}\n\n{art['body']}")
     md_table = [
         "### 주요 시사 어휘",
         "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
         "---|---|---",
     ]
     for row in vocab_rows:
-      cols = [
-          str(row[c]).strip() if c < len(row) else "" for c in range(3)
-      ]
+      cols = [str(row[c]).strip() if c < len(row) else "" for c in range(3)]
       md_table.append(" | ".join(cols))
     md_parts.append("\n".join(md_table))
     md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
