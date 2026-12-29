@@ -1,24 +1,34 @@
 from pathlib import Path
+from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 from playwright.sync_api import sync_playwright
 import trafilatura
 
-RSS_BASE = "https://" + "news.web.nhk" + "/n-data/conf/na/rss/"
+RSS_BASE = "https://" + "news.yahoo.co.jp" + "/rss/topics/"
 FEEDS = [
-    ("社会", RSS_BASE + "cat1.xml"),
-    ("文化・エンタメ", RSS_BASE + "cat2.xml"),
-    ("国際", RSS_BASE + "cat6.xml"),
+    ("国内", RSS_BASE + "domestic.xml"),
+    ("エンタメ", RSS_BASE + "entertainment.xml"),
+    ("国際", RSS_BASE + "world.xml"),
 ]
 PER_CATEGORY = 2
 MIN_BODY_LENGTH = 200
 MAX_CANDIDATES_PER_CATEGORY = 8
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-def fetch_rendered_body(page, url: str) -> str | None:
+def fetch_yahoo_body(page, topic_url: str) -> str | None:
     try:
-        page.goto(url, wait_until="networkidle", timeout=25000)
-        page.wait_for_timeout(1200)
+        page.goto(topic_url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(800)
+
+        full_link = page.locator("a", has_text="記事全文を読む").first
+        if full_link.count() > 0:
+            href = full_link.get_attribute("href")
+            if href:
+                article_url = urljoin(page.url, href)
+                page.goto(article_url, wait_until="domcontentloaded", timeout=25000)
+                page.wait_for_timeout(1000)
+
         html = page.content()
         extracted = trafilatura.extract(
             html,
@@ -29,6 +39,7 @@ def fetch_rendered_body(page, url: str) -> str | None:
         )
         if not extracted:
             return None
+
         lines = [
             line.strip()
             for line in extracted.splitlines()
@@ -66,7 +77,7 @@ def main() -> None:
                     continue
 
                 tried_count += 1
-                body = fetch_rendered_body(page, link)
+                body = fetch_yahoo_body(page, link)
                 if body:
                     seen_titles.add(title)
                     seen_links.add(link)
@@ -81,7 +92,7 @@ def main() -> None:
         browser.close()
 
     if not blocks:
-        raise RuntimeError("완결된 NHK 본문 기사를 가져오지 못했습니다.")
+        raise RuntimeError("완결된 Yahoo! 뉴스 본문 기사를 가져오지 못했습니다.")
 
     Path("text.txt").write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
 
