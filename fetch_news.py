@@ -16,36 +16,56 @@ FEEDS = [
 MIN_BODY_LENGTH = 300
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-NOISE_PREFIXES = (
-    "【動画】",
-    "【写真】",
-    "【図】",
-    "【図解】",
-    "【イラスト】",
-    "【ひと目でわかる】",
-    "【グラフ】",
-    "【表】",
-    "【マップ】",
-    "【画像】",
+NOISE_BRACKET_KEYWORDS = (
+    "動画",
+    "写真",
+    "図",
+    "イラスト",
+    "ひと目でわかる",
+    "グラフ",
+    "表",
+    "マップ",
+    "画像",
+    "映像",
+    "解説",
 )
 CREDIT_SUFFIXES = ("新聞社", "通信社", "放送", "テレビ")
 SENTENCE_ENDINGS = ("。", "」", "』", "”", '"')
+QUOTE_PAIRS = (("「", "」"), ("『", "』"), ("“", "”"), ('"', '"'))
 
 
-def is_subhead_line(line: str) -> bool:
-  return len(line) <= 28 and not line.endswith(SENTENCE_ENDINGS)
+def strip_leading_byline(line: str) -> str:
+  return re.sub(r"^【[^】]{1,25}[＝=][^】]{1,25}】\s*", "", line)
+
+
+def strip_trailing_reporter(line: str) -> str:
+  return re.sub(r"[（(][^（）()]{2,20}[）)]$", "", line).strip()
+
+
+def is_quoted_subhead(line: str) -> bool:
+  if len(line) > 50:
+    return False
+  return any(
+      line.startswith(open_q) and line.endswith(close_q)
+      for open_q, close_q in QUOTE_PAIRS
+  )
 
 
 def is_noise_line(line: str) -> bool:
-  if line.startswith(NOISE_PREFIXES):
-    return True
+  bracket_match = re.match(r"^【([^】]+)】", line)
+  if bracket_match:
+    tag = bracket_match.group(1)
+    if any(k in tag for k in NOISE_BRACKET_KEYWORDS):
+      return True
   if "Copyright" in line or "無断転載" in line:
     return True
   if re.fullmatch(r"[^\s。、！？]{2,12}", line) and line.endswith(
       CREDIT_SUFFIXES
   ):
     return True
-  if is_subhead_line(line):
+  if is_quoted_subhead(line):
+    return True
+  if len(line) <= 40 and not line.endswith(SENTENCE_ENDINGS):
     return True
   return False
 
@@ -74,11 +94,16 @@ def fetch_yahoo_body(page, topic_url: str) -> str | None:
     if not extracted:
       return None
 
-    lines = [
-        line.strip()
-        for line in extracted.splitlines()
-        if line.strip() and not is_noise_line(line.strip())
-    ]
+    lines: list[str] = []
+    for raw in extracted.splitlines():
+      line = raw.strip()
+      if not line or is_noise_line(line):
+        continue
+      line = strip_leading_byline(line)
+      line = strip_trailing_reporter(line)
+      if line and not is_noise_line(line):
+        lines.append(line)
+
     body = "\n\n".join(lines).strip()
     pure_len = len(body.replace("\n", ""))
     if pure_len >= MIN_BODY_LENGTH and not body.endswith(("…", "...")):
