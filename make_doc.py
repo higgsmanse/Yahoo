@@ -2,6 +2,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import time
 from zoneinfo import ZoneInfo
 from docx import Document
@@ -11,13 +12,14 @@ from google.genai.errors import APIError
 
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 VOCAB_FONT_SIZE = Pt(8)
+EXCLUDE_UNDERLINE_TAGS = ("JLPT 2급", "JLPT2급", "N2")
 
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
 출력 JSON 키:
 - "vocab": 아래 우선순위와 제외 조건을 실제로 충족하는 어휘만 모두 담은 배열. 개수 제한(최소·최대)은 없으며, 조건에 맞는 어휘가 적으면 적은 대로, 많으면 많은 대로 추출합니다. 개수를 채우려고 쉬운 어휘나 본문에 없는 어휘를 절대 억지로 넣지 마세요. 각 원소는 ["일본어 표기", "읽기(히라가나)", "[분류] 한국어 뜻 / 사용례: 일본어 예문"] 3개 문자열 배열입니다.
   - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 JLPT 1급 이상(사자성어·N1 초과 고급 시사·전문 어휘), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2), 5순위 문어 표현 순서대로 정렬해 담습니다.
-  - 세 번째 문자열에는 분류 태그([관용어], [JLPT 1급 이상], [JLPT 1급], [JLPT 2급], [문어 표현]), 한국어 뜻, 실제 뉴스 문맥에 맞는 일본어 사용례(`사용례: ...`)를 빠짐없이 적고, 파이프(`|`) 문자는 쓰지 마세요.
+  - 세 번째 문자열에는 분류 태그([관용어], [JLPT 1급 이상], [사자성어], [JLPT 1급], [JLPT 2급], [문어 표현]), 한국어 뜻, 실제 뉴스 문맥에 맞는 일본어 사용례(`사용례: ...`)를 빠짐없이 적고, 파이프(`|`) 문자는 쓰지 마세요.
   - 기사 제목·본문에 실제로 등장하는 표현만 고릅니다(활용된 동사·형용사는 사전형/기본형으로 표기 가능).
   - JLPT 3급(N3)부터 N4·N5 수준의 매우 쉬운 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意, 弱い, 止む, 調べる, 変わる, その後 등)는 절대 넣지 마세요.
   - 같은 기사 안은 물론 다른 기사와도 표기나 읽기·의미가 겹치는 중복 어휘가 절대 없게 하세요.
@@ -70,6 +72,79 @@ def appears_in_source(term: str, source_text: str) -> bool:
     if len(stem) >= 2 or (len(stem) == 1 and hiragana_end >= 1):
       return stem in source_text
   return False
+
+
+def should_underline(detail: str) -> bool:
+  tag_match = re.match(r"^\s*\[([^\]]+)\]", detail)
+  if tag_match:
+    tag = tag_match.group(1)
+    if any(excluded in tag for excluded in EXCLUDE_UNDERLINE_TAGS):
+      return False
+  return True
+
+
+def get_underline_targets(vocab_rows: list) -> list[str]:
+  targets: list[str] = []
+  for row in vocab_rows:
+    term, _, detail = row
+    if not should_underline(detail):
+      continue
+    cleaned = term.lstrip("〜~").strip()
+    if not cleaned:
+      continue
+    targets.append(cleaned)
+    if cleaned.endswith("する") and len(cleaned) >= 4:
+      targets.append(cleaned[:-2])
+    else:
+      hiragana_end = len(cleaned)
+      while (
+          hiragana_end > 0
+          and "\u3040" <= cleaned[hiragana_end - 1] <= "\u309f"
+      ):
+        hiragana_end -= 1
+      if 0 < hiragana_end < len(cleaned):
+        stem = cleaned[:hiragana_end]
+        if len(stem) >= 2 or (len(stem) == 1 and hiragana_end >= 1):
+          targets.append(stem)
+  # 긴 표현부터 먼저 매칭해 짧은 어간이 앞부분만 자르지 않도록 정렬
+  return sorted(set(targets), key=len, reverse=True)
+
+
+def build_underline_pattern(targets: list[str]) -> re.Pattern[str] | None:
+  if not targets:
+    return None
+  escaped = [re.escape(t) for t in targets]
+  return re.compile("|".join(escaped))
+
+
+def add_paragraph_with_underline(
+    doc: Document,
+    text: str,
+    pattern: re.Pattern[str] | None,
+) -> None:
+  para = doc.add_paragraph()
+  if pattern is None:
+    para.add_run(text)
+    return
+  pos = 0
+  for match in pattern.finditer(text):
+    start, end = match.span()
+    if start > pos:
+      para.add_run(text[pos:start])
+    run = para.add_run(text[start:end])
+    run.underline = True
+    pos = end
+  if pos < len(text):
+    para.add_run(text[pos:])
+
+
+def apply_md_underline(
+    text: str,
+    pattern: re.Pattern[str] | None,
+) -> str:
+  if pattern is None:
+    return text
+  return pattern.sub(lambda m: f"<u>{m.group(0)}</u>", text)
 
 
 def escape_md_cell(text: str) -> str:
@@ -177,11 +252,14 @@ def main() -> None:
     vocab_rows, translation = generate_article_data(
         client, art, seen_terms, seen_readings
     )
+    underline_pattern = build_underline_pattern(
+        get_underline_targets(vocab_rows)
+    )
 
     doc.add_paragraph(header_line)
     for para in art["body"].split("\n\n"):
       if para.strip():
-        doc.add_paragraph(para.strip())
+        add_paragraph_with_underline(doc, para.strip(), underline_pattern)
 
     vocab_heading = doc.add_heading("주요 시사 어휘", level=3)
     for run in vocab_heading.runs:
@@ -202,7 +280,8 @@ def main() -> None:
       if t_para.strip():
         doc.add_paragraph(t_para.strip())
 
-    md_parts.append(f"{header_line}\n\n{art['body']}")
+    underlined_body = apply_md_underline(art["body"], underline_pattern)
+    md_parts.append(f"{header_line}\n\n{underlined_body}")
     md_table = [
         "### 주요 시사 어휘",
         "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임 / 사용례",
