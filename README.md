@@ -19,7 +19,7 @@ Yahoo! 뉴스 재팬의 카테고리별 주요 기사를 매일 자동으로 수
 
 실행 일정 및 산출물
 
-• 자동 실행: 매일 23:15 UTC (08:15 KST), 수동 실행(workflow_dispatch), 관련 파일 푸시 시 동작
+• 자동 실행: 매일 08:15 KST (23:15 UTC), 수동 실행(workflow_dispatch), 관련 파일 푸시 시 동작
 • 릴리스 파일명 (Asia/Seoul 날짜 기준):
 	• YY년MM월DD일(yahoo).mp3
 	• YY년MM월DD일(yahoo).docx
