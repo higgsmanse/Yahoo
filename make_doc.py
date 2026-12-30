@@ -15,11 +15,12 @@ VOCAB_FONT_SIZE = Pt(8)
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
 출력 JSON 키:
-- "vocab": 아래 우선순위와 제외 조건을 실제로 충족하는 어휘만 모두 담은 배열. 개수 제한(최소·최대)은 없으며, 조건에 맞는 어휘가 적으면 적은 대로, 많으면 많은 대로 추출합니다. 개수를 채우려고 쉬운 어휘나 본문에 없는 어휘를 절대 억지로 넣지 마세요. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
-  - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 JLPT 1급 이상(N1 초과 고급 시사·전문·문어 어휘), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2) 순서대로 정렬해 담습니다.
+- "vocab": 아래 우선순위와 제외 조건을 실제로 충족하는 어휘만 모두 담은 배열. 개수 제한(최소·최대)은 없으며, 조건에 맞는 어휘가 적으면 적은 대로, 많으면 많은 대로 추출합니다. 개수를 채우려고 쉬운 어휘나 본문에 없는 어휘를 절대 억지로 넣지 마세요. 각 원소는 ["일본어 표기", "읽기(히라가나)", "[분류] 한국어 뜻 / 사용례: 일본어 예문"] 3개 문자열 배열입니다.
+  - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 JLPT 1급 이상(사자성어·N1 초과 고급 시사·전문 어휘), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2), 5순위 문어 표현 순서대로 정렬해 담습니다.
+  - 세 번째 문자열에는 분류 태그([관용어], [JLPT 1급 이상], [JLPT 1급], [JLPT 2급], [문어 표현]), 한국어 뜻, 실제 뉴스 문맥에 맞는 일본어 사용례(`사용례: ...`)를 빠짐없이 적고, 파이프(`|`) 문자는 쓰지 마세요.
   - 기사 제목·본문에 실제로 등장하는 표현만 고릅니다(활용된 동사·형용사는 사전형/기본형으로 표기 가능).
   - JLPT 3급(N3)부터 N4·N5 수준의 매우 쉬운 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意, 弱い, 止む, 調べる, 変わる, その後 등)는 절대 넣지 마세요.
-  - 같은 기사 안은 물론 다른 기사와도 표기나 의미가 겹치는 중복 어휘가 절대 없게 하세요.
+  - 같은 기사 안은 물론 다른 기사와도 표기나 읽기·의미가 겹치는 중복 어휘가 절대 없게 하세요.
 {excluded_block}- "translation": 기사 제목과 본문 전체를 문단 구분(`\n\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
 
 카테고리: {category}
@@ -53,32 +54,52 @@ def parse_json_response(raw: str) -> dict:
 
 
 def appears_in_source(term: str, source_text: str) -> bool:
-  if term in source_text:
+  cleaned = term.lstrip("〜~").strip()
+  if not cleaned:
+    return False
+  if cleaned in source_text:
     return True
-  stem = term[:-1] if len(term) >= 2 else term
-  if len(stem) >= 2 and stem in source_text:
-    return True
-  if term.endswith("する") and len(term) >= 4 and term[:-2] in source_text:
-    return True
+  if cleaned.endswith("する") and len(cleaned) >= 4:
+    return cleaned[:-2] in source_text
+  # 활용 어미(히라가나)만 떼어 어간을 비교해 명사 오매칭(예: 気象庁 -> 気象) 방지
+  hiragana_end = len(cleaned)
+  while hiragana_end > 0 and "\u3040" <= cleaned[hiragana_end - 1] <= "\u309f":
+    hiragana_end -= 1
+  if 0 < hiragana_end < len(cleaned):
+    stem = cleaned[:hiragana_end]
+    if len(stem) >= 2 or (len(stem) == 1 and hiragana_end >= 1):
+      return stem in source_text
   return False
+
+
+def escape_md_cell(text: str) -> str:
+  return " ".join(text.splitlines()).replace("|", r"\|").strip()
 
 
 def filter_vocab(
     rows: list,
     seen_terms: set[str],
+    seen_readings: set[str],
     source_text: str,
 ) -> list:
   unique_rows = []
   for row in rows:
-    if not isinstance(row, (list, tuple)) or not row:
+    if not isinstance(row, (list, tuple)) or len(row) < 3:
       continue
     term = str(row[0]).strip()
-    if not term or term in seen_terms:
+    reading = str(row[1]).strip()
+    detail = str(row[2]).strip()
+    if not term or not reading or not detail:
+      continue
+    if "사용례:" not in detail:
+      continue
+    if term in seen_terms or reading in seen_readings:
       continue
     if not appears_in_source(term, source_text):
       continue
     seen_terms.add(term)
-    unique_rows.append(row)
+    seen_readings.add(reading)
+    unique_rows.append([term, reading, detail])
   return unique_rows
 
 
@@ -86,6 +107,7 @@ def generate_article_data(
     client: genai.Client,
     article: dict[str, str],
     seen_terms: set[str],
+    seen_readings: set[str],
 ) -> tuple[list, str]:
   excluded_block = ""
   if seen_terms:
@@ -122,7 +144,12 @@ def generate_article_data(
 
   translation = str(data.get("translation", "")).strip()
   source_text = f"{article['title']}\n{article['body']}"
-  final_vocab = filter_vocab(data.get("vocab", []), seen_terms, source_text)
+  final_vocab = filter_vocab(
+      data.get("vocab", []),
+      seen_terms,
+      seen_readings,
+      source_text,
+  )
   return final_vocab, translation
 
 
@@ -138,6 +165,7 @@ def main() -> None:
 
   md_parts: list[str] = [date_label]
   seen_terms: set[str] = set()
+  seen_readings: set[str] = set()
 
   for idx, art in enumerate(articles):
     if idx > 0:
@@ -146,7 +174,9 @@ def main() -> None:
 
     start_time = time_map.get(art["category"], "00:00")
     header_line = f"{art['category']} {start_time} {art['title']}"
-    vocab_rows, translation = generate_article_data(client, art, seen_terms)
+    vocab_rows, translation = generate_article_data(
+        client, art, seen_terms, seen_readings
+    )
 
     doc.add_paragraph(header_line)
     for para in art["body"].split("\n\n"):
@@ -159,7 +189,7 @@ def main() -> None:
 
     table = doc.add_table(rows=1 + len(vocab_rows), cols=3)
     table.style = "Table Grid"
-    headers = ("일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임")
+    headers = ("일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임 / 사용례")
     for c_idx, h in enumerate(headers):
       set_cell_text(table.cell(0, c_idx), h, VOCAB_FONT_SIZE)
     for r_idx, row in enumerate(vocab_rows, start=1):
@@ -175,11 +205,14 @@ def main() -> None:
     md_parts.append(f"{header_line}\n\n{art['body']}")
     md_table = [
         "### 주요 시사 어휘",
-        "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
+        "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임 / 사용례",
         "---|---|---",
     ]
     for row in vocab_rows:
-      cols = [str(row[c]).strip() if c < len(row) else "" for c in range(3)]
+      cols = [
+          escape_md_cell(str(row[c])) if c < len(row) else ""
+          for c in range(3)
+      ]
       md_table.append(" | ".join(cols))
     md_parts.append("\n".join(md_table))
     md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
