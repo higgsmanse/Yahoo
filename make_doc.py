@@ -15,11 +15,11 @@ VOCAB_FONT_SIZE = Pt(8)
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
 출력 JSON 키:
-- "vocab": 아래 조건을 지키는 중·고급 어휘 20개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
+- "vocab": 아래 조건을 지키는 중·고급 어휘 30개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
   - JLPT N3·N4·N5 수준의 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
   - JLPT N1~N2 고급 한자어, 사자성어, 전문 용어, 관용구, 문어적 부사, 복합동사만 고릅니다.
   - 동사·형용사는 사전형(기본형)으로 표기합니다.
-- "translation": 기사 제목과 본문 전체를 문단 구분(`\\n\\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
+- "translation": 기사 제목과 본문 전체를 문단 구분(`\n\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
 
 카테고리: {category}
 제목: {title}
@@ -43,7 +43,8 @@ def parse_json_response(raw: str) -> dict:
       lines = lines[1:]
     if lines and lines[-1].strip() == "```":
       lines = lines[:-1]
-    text = "\n".join(lines).strip()
+    text = "
+".join(lines).strip()
   start = text.find("{")
   end = text.rfind("}")
   if start != -1 and end != -1:
@@ -89,7 +90,9 @@ def main() -> None:
   for idx, art in enumerate(articles):
     if idx > 0:
       doc.add_page_break()
-      md_parts.append("\n---\n")
+      md_parts.append("
+---
+")
 
     start_time = time_map.get(art["category"], "00:00")
     header_line = f"{art['category']} {start_time} {art['title']}"
@@ -98,7 +101,9 @@ def main() -> None:
     translation = str(data.get("translation", "")).strip()
 
     doc.add_paragraph(header_line)
-    for para in art["body"].split("\n\n"):
+    for para in art["body"].split("
+
+"):
       if para.strip():
         doc.add_paragraph(para.strip())
 
@@ -117,11 +122,15 @@ def main() -> None:
         set_cell_text(table.cell(r_idx, c_idx), cell_val, VOCAB_FONT_SIZE)
 
     doc.add_page_break()
-    for t_para in translation.split("\n\n"):
+    for t_para in translation.split("
+
+"):
       if t_para.strip():
         doc.add_paragraph(t_para.strip())
 
-    md_parts.append(f"{header_line}\n\n{art['body']}")
+    md_parts.append(f"{header_line}
+
+{art['body']}")
     md_table = [
         "### 주요 시사 어휘",
         "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
@@ -130,10 +139,17 @@ def main() -> None:
     for row in vocab_rows:
       cols = [str(row[c]).strip() if c < len(row) else "" for c in range(3)]
       md_table.append(" | ".join(cols))
-    md_parts.append("\n".join(md_table))
-    md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
+    md_parts.append("
+".join(md_table))
+    md_parts.append(f"
+<!-- pagebreak -->
 
-  Path("study_note.md").write_text("\n\n".join(md_parts) + "\n", encoding="utf-8")
+{translation}")
+
+  Path("study_note.md").write_text("
+
+".join(md_parts) + "
+", encoding="utf-8")
   doc.save(Path("study_note.docx"))
 
 
