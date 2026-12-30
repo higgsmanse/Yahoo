@@ -13,7 +13,7 @@ FEEDS = [
     ("国際", RSS_BASE + "world.xml"),
     ("地域", RSS_BASE + "local.xml"),
 ]
-MIN_BODY_LENGTH = 300
+MIN_BODY_LENGTH = 500
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 NOISE_BRACKET_KEYWORDS = (
@@ -149,7 +149,7 @@ def main() -> None:
 
   if not articles:
     raise RuntimeError(
-        "300자 이상의 Yahoo! 뉴스 본문 기사를 가져오지 못했습니다."
+        "500자 이상의 Yahoo! 뉴스 본문 기사를 가져오지 못했습니다."
     )
 
   Path("articles.json").write_text(
