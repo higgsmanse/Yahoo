@@ -11,27 +11,24 @@ from google.genai.errors import APIError
 
 MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 VOCAB_FONT_SIZE = Pt(8)
+MIN_VOCAB_COUNT = 40
+MAX_VOCAB_COUNT = 50
 
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
 출력 JSON 키:
-- "vocab": 아래 조건을 지키는 중·고급 어휘 {vocab_count}개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
-  - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 복합어(복합명사·복합동사), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2) 순서대로 우선 채워 {vocab_count}개를 구성합니다.
+- "vocab": 아래 조건을 지키는 중·고급 어휘 최소 {min_vocab}개, 최대 {max_vocab}개({min_vocab}~{max_vocab}개) 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
+  - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 복합어(복합명사·복합동사), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2) 순서대로 우선 채워 {min_vocab}~{max_vocab}개를 구성합니다.
   - JLPT 3급(N3)부터 N4·N5 수준의 매우 쉬운 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
   - 같은 기사 안은 물론 다른 기사와도 표기나 의미가 겹치는 중복 어휘가 절대 없게 하세요.
   - 동사·형용사는 사전형(기본형)으로 표기합니다.
-{excluded_block}- "translation": 기사 제목과 본문 전체를 문단 구분(`\n\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
+{excluded_block}- "translation": 기사 제목과 본문 전체를 문단 구분(`\\n\\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
 
 카테고리: {category}
 제목: {title}
 본문:
 {body}
 """
-
-
-def get_target_vocab_count(body: str) -> int:
-  pure_len = len(body.replace("\n", ""))
-  return 40 if pure_len >= 400 else 30
 
 
 def set_cell_text(cell, text: str, font_size: Pt) -> None:
@@ -73,35 +70,60 @@ def deduplicate_vocab(rows: list, seen_terms: set[str]) -> list:
 def generate_article_data(
     client: genai.Client,
     article: dict[str, str],
-    vocab_count: int,
     seen_terms: set[str],
-) -> dict:
-  excluded_block = ""
-  if seen_terms:
-    excluded_list = ", ".join(sorted(seen_terms))
-    excluded_block = f"  - 이미 선정된 다음 어휘는 중복이므로 제외하세요: {excluded_list}\n"
-  prompt = ARTICLE_PROMPT.format(
-      vocab_count=vocab_count,
-      excluded_block=excluded_block,
-      category=article["category"],
-      title=article["title"],
-      body=article["body"],
-  )
-  last_error: Exception | None = None
-  for model_name in MODELS:
-    for attempt in range(3):
-      try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-        )
-        return parse_json_response(response.text or "")
-      except (APIError, json.JSONDecodeError) as err:
-        last_error = err
-        if isinstance(err, APIError) and err.code == 404:
+) -> tuple[list, str]:
+  collected_vocab: list = []
+  translation = ""
+  local_seen = set(seen_terms)
+
+  for round_idx in range(3):
+    excluded_block = ""
+    if local_seen:
+      excluded_list = ", ".join(sorted(local_seen))
+      excluded_block = (
+          f"  - 이미 선정된 다음 어휘는 중복이므로 제외하세요: {excluded_list}\n"
+      )
+    prompt = ARTICLE_PROMPT.format(
+        min_vocab=MIN_VOCAB_COUNT,
+        max_vocab=MAX_VOCAB_COUNT,
+        excluded_block=excluded_block,
+        category=article["category"],
+        title=article["title"],
+        body=article["body"],
+    )
+    last_error: Exception | None = None
+    data: dict | None = None
+    for model_name in MODELS:
+      for attempt in range(3):
+        try:
+          response = client.models.generate_content(
+              model=model_name,
+              contents=prompt,
+          )
+          data = parse_json_response(response.text or "")
           break
-        time.sleep(3 * (attempt + 1))
-  raise RuntimeError(f"Gemini API 처리 실패: {last_error}")
+        except (APIError, json.JSONDecodeError) as err:
+          last_error = err
+          if isinstance(err, APIError) and err.code == 404:
+            break
+          time.sleep(3 * (attempt + 1))
+      if data is not None:
+        break
+    if data is None:
+      raise RuntimeError(f"Gemini API 처리 실패: {last_error}")
+
+    if not translation:
+      translation = str(data.get("translation", "")).strip()
+
+    new_rows = deduplicate_vocab(data.get("vocab", []), local_seen)
+    collected_vocab.extend(new_rows)
+    if len(collected_vocab) >= MIN_VOCAB_COUNT:
+      break
+
+  final_vocab = collected_vocab[:MAX_VOCAB_COUNT]
+  for row in final_vocab:
+    seen_terms.add(str(row[0]).strip())
+  return final_vocab, translation
 
 
 def main() -> None:
@@ -124,12 +146,7 @@ def main() -> None:
 
     start_time = time_map.get(art["category"], "00:00")
     header_line = f"{art['category']} {start_time} {art['title']}"
-    vocab_count = get_target_vocab_count(art["body"])
-    data = generate_article_data(client, art, vocab_count, seen_terms)
-    vocab_rows = deduplicate_vocab(data.get("vocab", []), seen_terms)[
-        :vocab_count
-    ]
-    translation = str(data.get("translation", "")).strip()
+    vocab_rows, translation = generate_article_data(client, art, seen_terms)
 
     doc.add_paragraph(header_line)
     for para in art["body"].split("\n\n"):
