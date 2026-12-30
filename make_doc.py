@@ -15,17 +15,23 @@ VOCAB_FONT_SIZE = Pt(8)
 ARTICLE_PROMPT = """아래 일본어 뉴스 기사를 JSON 형식으로만 응답하세요. 코드블록(` ``` `)이나 다른 설명은 절대 넣지 마세요.
 
 출력 JSON 키:
-- "vocab": 아래 조건을 지키는 중·고급 어휘 30개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
-  - JLPT N3·N4·N5 수준의 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
-  - JLPT N1~N2 고급 한자어, 사자성어, 전문 용어, 관용구, 문어적 부사, 복합동사만 고릅니다.
+- "vocab": 아래 조건을 지키는 중·고급 어휘 {vocab_count}개 배열. 각 원소는 ["일본어 표기", "읽기(히라가나)", "한국어 뜻 / 뉴스 쓰임"] 3개 문자열 배열입니다.
+  - 선정 최우선 순위: 1순위 관용어(관용구), 2순위 복합어(복합명사·복합동사), 3순위 JLPT 1급(N1), 4순위 JLPT 2급(N2) 순서대로 우선 채워 {vocab_count}개를 구성합니다.
+  - JLPT 3급(N3)부터 N4·N5 수준의 매우 쉬운 기초·일상 어휘(大統領, 攻撃, 発表, 記者会見, 食べる, 寒い, 行く, 見る, 話す, 思う, 多い, 高い, 時間, 問題, 理由, 準備, 確認, 予定, 影響, 注意 등)는 절대 넣지 마세요.
+  - 같은 기사 안은 물론 다른 기사와도 표기나 의미가 겹치는 중복 어휘가 절대 없게 하세요.
   - 동사·형용사는 사전형(기본형)으로 표기합니다.
-- "translation": 기사 제목과 본문 전체를 문단 구분(`\n\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
+{excluded_block}- "translation": 기사 제목과 본문 전체를 문단 구분(`\n\n`)을 유지해 자연스럽게 옮긴 한국어 번역 문자열.
 
 카테고리: {category}
 제목: {title}
 본문:
 {body}
 """
+
+
+def get_target_vocab_count(body: str) -> int:
+  pure_len = len(body.replace("\n", ""))
+  return 40 if pure_len >= 400 else 30
 
 
 def set_cell_text(cell, text: str, font_size: Pt) -> None:
@@ -43,8 +49,7 @@ def parse_json_response(raw: str) -> dict:
       lines = lines[1:]
     if lines and lines[-1].strip() == "```":
       lines = lines[:-1]
-    text = "
-".join(lines).strip()
+    text = "\n".join(lines).strip()
   start = text.find("{")
   end = text.rfind("}")
   if start != -1 and end != -1:
@@ -52,8 +57,32 @@ def parse_json_response(raw: str) -> dict:
   return json.loads(text)
 
 
-def generate_article_data(client: genai.Client, article: dict[str, str]) -> dict:
+def deduplicate_vocab(rows: list, seen_terms: set[str]) -> list:
+  unique_rows = []
+  for row in rows:
+    if not isinstance(row, (list, tuple)) or not row:
+      continue
+    term = str(row[0]).strip()
+    if not term or term in seen_terms:
+      continue
+    seen_terms.add(term)
+    unique_rows.append(row)
+  return unique_rows
+
+
+def generate_article_data(
+    client: genai.Client,
+    article: dict[str, str],
+    vocab_count: int,
+    seen_terms: set[str],
+) -> dict:
+  excluded_block = ""
+  if seen_terms:
+    excluded_list = ", ".join(sorted(seen_terms))
+    excluded_block = f"  - 이미 선정된 다음 어휘는 중복이므로 제외하세요: {excluded_list}\n"
   prompt = ARTICLE_PROMPT.format(
+      vocab_count=vocab_count,
+      excluded_block=excluded_block,
       category=article["category"],
       title=article["title"],
       body=article["body"],
@@ -86,24 +115,24 @@ def main() -> None:
   doc.add_paragraph(date_label)
 
   md_parts: list[str] = [date_label]
+  seen_terms: set[str] = set()
 
   for idx, art in enumerate(articles):
     if idx > 0:
       doc.add_page_break()
-      md_parts.append("
----
-")
+      md_parts.append("\n---\n")
 
     start_time = time_map.get(art["category"], "00:00")
     header_line = f"{art['category']} {start_time} {art['title']}"
-    data = generate_article_data(client, art)
-    vocab_rows = data.get("vocab", [])
+    vocab_count = get_target_vocab_count(art["body"])
+    data = generate_article_data(client, art, vocab_count, seen_terms)
+    vocab_rows = deduplicate_vocab(data.get("vocab", []), seen_terms)[
+        :vocab_count
+    ]
     translation = str(data.get("translation", "")).strip()
 
     doc.add_paragraph(header_line)
-    for para in art["body"].split("
-
-"):
+    for para in art["body"].split("\n\n"):
       if para.strip():
         doc.add_paragraph(para.strip())
 
@@ -122,15 +151,11 @@ def main() -> None:
         set_cell_text(table.cell(r_idx, c_idx), cell_val, VOCAB_FONT_SIZE)
 
     doc.add_page_break()
-    for t_para in translation.split("
-
-"):
+    for t_para in translation.split("\n\n"):
       if t_para.strip():
         doc.add_paragraph(t_para.strip())
 
-    md_parts.append(f"{header_line}
-
-{art['body']}")
+    md_parts.append(f"{header_line}\n\n{art['body']}")
     md_table = [
         "### 주요 시사 어휘",
         "일본어 표기 | 읽기(히라가나) | 한국어 뜻 / 뉴스 쓰임",
@@ -139,17 +164,10 @@ def main() -> None:
     for row in vocab_rows:
       cols = [str(row[c]).strip() if c < len(row) else "" for c in range(3)]
       md_table.append(" | ".join(cols))
-    md_parts.append("
-".join(md_table))
-    md_parts.append(f"
-<!-- pagebreak -->
+    md_parts.append("\n".join(md_table))
+    md_parts.append(f"\n<!-- pagebreak -->\n\n{translation}")
 
-{translation}")
-
-  Path("study_note.md").write_text("
-
-".join(md_parts) + "
-", encoding="utf-8")
+  Path("study_note.md").write_text("\n\n".join(md_parts) + "\n", encoding="utf-8")
   doc.save(Path("study_note.docx"))
 
 
